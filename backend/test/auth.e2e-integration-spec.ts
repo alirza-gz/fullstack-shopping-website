@@ -8,7 +8,7 @@ import { PasswordService } from '../src/auth/password.service.js';
 import { AppModule } from '../src/app.module.js';
 import { AppConfigService } from '../src/config/index.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
-import { TEST_ADMIN_PASSWORD } from './test-db.js';
+import { TEST_ADMIN_EMAIL, TEST_ADMIN_PASSWORD } from './test-db.js';
 
 const COOKIE_NAME = 'refresh_token';
 const INVALID_CREDENTIALS = 'Invalid email or password';
@@ -79,9 +79,10 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
-  // Cleanup targets ONLY the isolated test database (FK-cascades wipe
-  // sessions and role assignments with the users).
-  await prisma.$executeRawUnsafe('TRUNCATE "User", "UserRole", "AuthSession" CASCADE');
+  // Cleanup targets ONLY the isolated test database. The seeded initial
+  // administrator is preserved — the catalog spec logs in with it. Row-level
+  // DELETE cascades into sessions and role assignments.
+  await prisma.$executeRaw`DELETE FROM "User" WHERE email <> ${TEST_ADMIN_EMAIL}`;
 });
 
 afterAll(async () => {
@@ -321,12 +322,13 @@ describe('Auth API (integration e2e)', () => {
     expect(page.status).toBe(HttpStatus.OK);
     expect(page.body.success).toBe(true);
     expect(page.body.data.items).toHaveLength(2);
-    expect(page.body.data.pagination.totalItems).toBe(4); // 3 customers + 1 admin
+    expect(page.body.data.pagination.totalItems).toBe(5); // 3 customers + helper admin + seeded admin
     expect(page.body.data.items[0]).not.toHaveProperty('passwordHash');
 
     const filtered = await request(app.getHttpServer()).get('/api/v1/users?role=ADMIN').set(bearer);
-    expect(filtered.body.data.pagination.totalItems).toBe(1);
-    expect(filtered.body.data.items[0].id).toBe(admin.id);
+    // Helper admin + the seeded initial administrator.
+    expect(filtered.body.data.pagination.totalItems).toBe(2);
+    expect(filtered.body.data.items.map((u: { id: string }) => u.id)).toContain(admin.id);
 
     const searched = await request(app.getHttpServer())
       .get('/api/v1/users?search=bulk')

@@ -1,9 +1,9 @@
 # Shopping Website — Backend (NestJS)
 
-Backend for the shopping-website e-commerce platform: production-oriented
-architecture, JWT authentication with refresh-token sessions, role-based
-authorization and user management. Business modules (products, carts, orders,
-…) are added incrementally in later phases.
+Backend for the shopping-website e-commerce platform: JWT authentication with
+refresh-token sessions, role-based authorization, user management and a full
+product catalog (categories, brands, variants, options, images, attributes,
+inventory). Cart/checkout/orders arrive in later phases.
 
 > The Next.js frontend lives in the repository root (`app/`); the backend is fully
 > self-contained in this `backend/` directory.
@@ -28,8 +28,8 @@ authorization and user management. Business modules (products, carts, orders,
 ```
 backend/
 ├── prisma/
-│   ├── schema.prisma          # User, Role, UserRole, AuthSession (business models come later)
-│   ├── migrations/            # 20261129191618_add_auth_models
+│   ├── schema.prisma          # Auth (User/Role/UserRole/AuthSession) + catalog models
+│   ├── migrations/            # add_auth_models, add_catalog_models
 │   └── seed.ts                # Idempotent: base roles + optional initial admin
 ├── prisma.config.ts           # Prisma 7 CLI config (schema, migrations, seed, DATABASE_URL)
 ├── src/
@@ -43,19 +43,13 @@ backend/
 │   │   ├── interceptors/      # Success-envelope transform interceptor
 │   │   ├── logging/           # App logger (pretty / JSON, level thresholds)
 │   │   ├── middleware/        # Request logging + X-Request-Id correlation
-│   │   └── utils/             # Secret redaction helpers
-│   ├── auth/
-│   │   ├── auth.controller.ts # register / login / refresh / logout / logout-all / me
-│   │   ├── auth.service.ts    # Sessions, rotation (atomic CAS), suspension rules
-│   │   ├── password.service.ts# Argon2id hashing/verification
-│   │   ├── token.service.ts   # JWT access tokens + random refresh tokens (SHA-256 hashed)
-│   │   ├── jwt.strategy.ts    # Passport strategy — hydrates user fresh from DB per request
-│   │   ├── guards/            # JwtAuthGuard (global), RolesGuard (global)
-│   │   └── dto/               # Register / login / response DTOs
-│   ├── users/
-│   │   ├── users.controller.ts# me / list (ADMIN) / detail / status / roles
-│   │   ├── users.service.ts   # Profile updates, pagination, last-admin protection
-│   │   └── dto/               # Update profile / list query / status / roles DTOs
+│   │   └── utils/             # Secret redaction, slug generation, money (Decimal) helpers
+│   ├── auth/                  # register / login / refresh (rotation) / logout / me + guards + strategy
+│   ├── users/                 # Profile + ADMIN user management
+│   ├── categories/            # ADMIN CRUD + circular-hierarchy protection + public tree
+│   ├── brands/                # ADMIN CRUD + public endpoints
+│   ├── products/              # ADMIN products/variants/options/attributes/images + public catalog
+│   ├── inventory/             # ADMIN stock list/adjust (transactional audit) / movements
 │   ├── health/                # GET /api/v1/health (public, app + database connectivity)
 │   ├── prisma/                # PrismaService (global module, lifecycle managed)
 │   └── generated/prisma/      # Generated client (git-ignored, created on install)
@@ -150,17 +144,20 @@ npm run test:e2e                # e2e tests with a mocked PrismaService (no DB)
 npm run test:e2e:integration    # full-stack e2e against the ISOLATED shopping_db_test
 ```
 
-- **Unit tests** (65): password hashing, token generation, env validation,
-  guards, AuthService (login/refresh/rotation/suspension), UsersService
-  (profile, pagination, last-admin protection), redaction utilities.
+- **Unit tests** (101): auth, env validation, guards, catalog domain logic —
+  slug generation/collisions, money parsing & price ordering, category tree,
+  circular-hierarchy rejection, deletion guards, product creation/default
+  variant/SKU generation, publish requirements, inventory adjustments
+  (negative-stock rules), pagination metadata, secret redaction.
 - **Mocked e2e** (3): health endpoint, error envelope — no database needed.
-- **Integration e2e** (17): the complete auth/user flows from the phase
-  checklist (registration, duplicates, validation, login, suspended accounts,
-  protected routes, refresh rotation, token reuse, logout, logout-all, RBAC,
-  admin management, privilege-escalation prevention, response sanitization)
-  plus a phase-1 regression check. `globalSetup` creates `shopping_db_test`,
-  applies migrations and seeds roles + an admin — the development database is
-  never touched, and cleanup (`TRUNCATE … CASCADE`) only targets the test DB.
+- **Integration e2e** (40): the full auth checklist (17) plus the catalog
+  checklist (23) — categories, nesting, circular rejection, brands, simple and
+  multi-variant products, SKU uniqueness, price validation, images + primary
+  consistency, attributes, publish workflow, draft/archived invisibility,
+  listing pagination/filters, detail by slug, RBAC blocks, stock adjustments,
+  audit movements and transactional rollback. Runs against the isolated
+  `shopping_db_test` (created + migrated + seeded by `globalSetup`); spec files
+  run sequentially and cleanup never touches the development database.
 
 ## Authentication Architecture
 
@@ -174,43 +171,29 @@ npm run test:e2e:integration    # full-stack e2e against the ISOLATED shopping_d
   `refreshTokenHash` (unique), `expiresAt`, `revokedAt`, `lastUsedAt`,
   `userAgent`, `ipAddress`.
 
-### Flows
+### Auth endpoints
 
 | Endpoint | Auth | Description |
 | --- | --- | --- |
-| `POST /api/v1/auth/register` | Public | Creates a CUSTOMER; strict validation; duplicate email/phone → 409; rate-limited (3/min) |
-| `POST /api/v1/auth/login` | Public | Returns `{ accessToken, user }`; sets HttpOnly refresh cookie; generic error on bad credentials; suspended → 403; rate-limited (5/min) |
-| `POST /api/v1/auth/refresh` | Cookie | Validates + **rotates** the session atomically (CAS) — reused/expired/revoked tokens → 401; sets a new cookie; rate-limited (30/min) |
-| `POST /api/v1/auth/logout` | Cookie | Revokes the current session, clears the cookie; idempotent |
-| `POST /api/v1/auth/logout-all` | JWT | Revokes **all** of the user's sessions |
+| `POST /api/v1/auth/register` | Public | Creates a CUSTOMER; duplicate email/phone → 409; rate-limited (3/min) |
+| `POST /api/v1/auth/login` | Public | Returns `{ accessToken, user }`; sets HttpOnly refresh cookie; generic errors; suspended → 403; rate-limited (5/min) |
+| `POST /api/v1/auth/refresh` | Cookie | Atomic refresh-token rotation (CAS) — reuse → 401; rate-limited (30/min) |
+| `POST /api/v1/auth/logout` | Cookie | Revokes the session, clears the cookie; idempotent |
+| `POST /api/v1/auth/logout-all` | JWT | Revokes all of the user's sessions |
 | `GET /api/v1/auth/me` | JWT | Current profile with roles |
-| `GET /api/v1/users/me` | JWT | Own profile |
-| `PATCH /api/v1/users/me` | JWT | Update firstName/lastName/phone only |
-| `GET /api/v1/users` | ADMIN | Paginated list — `page`, `limit`, `sortBy` (allow-list), `sortOrder`, `search`, `status`, `role` |
-| `GET /api/v1/users/:id` | ADMIN | User detail |
-| `PATCH /api/v1/users/:id/status` | ADMIN | ACTIVE ⇄ SUSPENDED (self-suspend + last-active-admin protected) |
-| `PATCH /api/v1/users/:id/roles` | ADMIN | Replace role set (unknown codes + last-active-admin protected) |
 
 ### Security properties (implemented & tested)
 
-- Argon2id password hashing (OWASP parameters m=19MiB, t=2, p=1) — plain
-  passwords are never stored, logged, or returned.
-- Generic `Invalid email or password` for both unknown emails and wrong
-  passwords; a dummy Argon2 verification keeps timing uniform.
-- Access tokens are short-lived JWTs (default `15m`) with a minimal payload
-  (`sub`, `email`, `roles`); the strategy re-hydrates the user from the DB on
-  **every** request, so demotions/suspensions apply immediately.
-- Refresh tokens are 48 random bytes (base64url); only SHA-256 hashes are
-  stored. Rotation is an atomic compare-and-swap update — a token can be
-  redeemed exactly once, and reuse is rejected.
-- Refresh cookie: HttpOnly, `Path=/api/v1/auth`, SameSite configurable
-  (`lax` default), Secure in production, optional domain.
-- RBAC via global `JwtAuthGuard` + `RolesGuard`; `@Public()` opt-out and
-  `@Roles(...)` restrictions are reusable by any future module.
-- The last active administrator can never be suspended or demoted;
-  admins cannot suspend themselves.
-- Per-route auth throttles (configurable) on top of the global limiter;
-  secrets are redacted from logs.
+- Argon2id password hashing (OWASP parameters m=19MiB, t=2, p=1).
+- Generic credential errors + dummy-hash timing equalization (no enumeration).
+- Short-lived JWTs (default `15m`); the strategy re-hydrates the user from the
+  DB on **every** request — demotions/suspensions apply immediately.
+- Refresh tokens: 48 random bytes, stored as SHA-256 hashes only; rotation is
+  an atomic compare-and-swap update (single redemption).
+- Refresh cookie: HttpOnly, `Path=/api/v1/auth`, SameSite configurable, Secure
+  in production, optional domain.
+- RBAC via global `JwtAuthGuard` + `RolesGuard` with `@Public()`/`@Roles()`.
+- Per-route auth throttles on top of the global limiter; secrets redacted.
 
 ### Initial administrator setup
 
@@ -224,9 +207,65 @@ INITIAL_ADMIN_LAST_NAME=Admin
 npm run db:seed    # idempotent; re-running never resets the password
 ```
 
-Without `INITIAL_ADMIN_*`, the seed only creates the roles. There is no
-public endpoint for administrator creation — additional admins are granted
-the ADMIN role by an existing administrator via `PATCH /users/:id/roles`.
+## Product Catalog Architecture
+
+### Models
+
+- **Category** — self-referencing tree (unlimited nesting), unique slug,
+  SEO fields, `isActive`, `sortOrder`. Circular re-parenting is rejected;
+  deletion is blocked while subcategories or products are attached.
+- **Brand** — unique name/slug, logo URL, `isActive`; deletion blocked while
+  products reference it.
+- **Product** — unique slug, `DRAFT | ACTIVE | ARCHIVED`, featured flag,
+  denormalized `priceMin`/`priceMax` (maintained transactionally over active
+  variants — powers price filtering and sorting), SEO fields, `publishedAt`.
+- **ProductCategory** — explicit product↔category many-to-many.
+- **ProductVariant** — unique SKU, `Decimal(12,2)` price/compareAtPrice
+  (money is never a float), stock quantity, `trackInventory`,
+  `allowBackorder`, one `isDefault` variant per product.
+- **ProductOption → ProductOptionValue → VariantOptionValue** — relational
+  variation axes (Color/Size/…) with per-product uniqueness and conflict
+  validation (a variant cannot mix two values of the same option).
+- **ProductImage** — validated URLs only (upload provider plugs in later),
+  primary-image consistency in transactions, ordering.
+- **ProductAttribute** — specifications (Material/Weight/…) separate from
+  options; unique names per product.
+- **InventoryMovement** — immutable audit trail (previous → new quantity,
+  reason, admin id); stock update + movement written in ONE transaction.
+
+### Public catalog (customer-facing, read-only)
+
+| Endpoint | Description |
+| --- | --- |
+| `GET /api/v1/categories` | Active category tree (single query, built in memory) |
+| `GET /api/v1/categories/:slug` | Active category + active children |
+| `GET /api/v1/brands` | Active brands (paginated, searchable) |
+| `GET /api/v1/brands/:slug` | Active brand |
+| `GET /api/v1/products` | Active products — `page`, `limit`, `search`, `category`, `brand`, `minPrice`, `maxPrice`, `inStock`, `featured`, `sortBy` (newest/price/name), `sortOrder` |
+| `GET /api/v1/products/:slug` | Full detail: descriptions, categories, brand, ordered images, attributes, options, purchasable variants, SEO metadata |
+
+Only ACTIVE products with an active brand and an active category are public;
+exact stock quantities never leave the server (`available` indicators only).
+
+### Administrative endpoints (ADMIN only)
+
+- **Categories**: `GET/POST /api/v1/admin/categories`, `GET/PATCH/DELETE /:id`,
+  `PATCH /:id/status` — search, status filter, reordering via `sortOrder`.
+- **Brands**: `GET/POST /api/v1/admin/brands`, `GET/PATCH/DELETE /:id`,
+  `PATCH /:id/status` — search, pagination, product counts.
+- **Products**: `GET/POST /api/v1/admin/products`, `GET/PATCH/DELETE /:id`
+  (DELETE archives), `PATCH /:id/status` (publish requires ≥1 category and an
+  active default variant), plus:
+  - `POST /:id/variants`, `PATCH /:id/variants/:variantId` (price, options,
+    default flag — SKU auto-generated when omitted)
+  - `POST /:id/images`, `PATCH/DELETE /:id/images/:imageId`,
+    `POST /:id/images/:imageId/primary`
+  - `PUT /:id/attributes` (replace set), `PUT /:id/options` (replace structure;
+    clears variant↔value links)
+- **Inventory**: `GET /api/v1/admin/inventory` (search by product name/SKU,
+  availability filter, pagination), `GET /:variantId`,
+  `POST /:variantId/adjustments` (transactional stock + audit movement;
+  negative stock rejected unless backorder), `GET /:variantId/movements`.
 
 ## API Conventions
 
@@ -242,39 +281,22 @@ Every response uses a consistent envelope:
 
 Stable error codes: `VALIDATION_ERROR`, `UNAUTHORIZED`, `FORBIDDEN`,
 `NOT_FOUND`, `CONFLICT`, `RATE_LIMITED`, `SERVICE_UNAVAILABLE`,
-`DATABASE_ERROR`, `INTERNAL_ERROR`.
+`DATABASE_ERROR`, `INTERNAL_ERROR`. Money values are exact decimal strings
+(`"129.99"`) — never floats.
 
 ## Frontend Integration (Next.js)
 
-- **Register**: `POST /api/v1/auth/register` with JSON
-  `{ email, password, firstName, lastName, phone? }` → `data.user`.
-- **Login**: `POST /api/v1/auth/login` with `{ email, password }` →
-  `data.accessToken` (store in memory; send as
-  `Authorization: Bearer <token>`) — the refresh cookie is set automatically.
-- **Requests**: fetch with `credentials: 'include'` so cookies flow; the API
-  origin must be listed in `CORS_ORIGINS` (wildcards are not used).
-- **Silent refresh**: `POST /api/v1/auth/refresh` (no body) → new
-  `data.accessToken`; the cookie rotates. Call it when a 401 is received or
-  before access-token expiry.
-- **Logout**: `POST /api/v1/auth/logout` (cookie) — clears the session;
-  `logout-all` requires the access token.
+- **Auth**: login returns `data.accessToken` (send as `Authorization: Bearer`,
+  keep in memory) + refresh cookie (`credentials: 'include'` required). Silent
+  refresh: `POST /api/v1/auth/refresh`. Logout: `POST /api/v1/auth/logout`.
+- **Catalog**: browse via `/api/v1/products` (filters above), `/api/v1/products/:slug`,
+  `/api/v1/categories` (tree) and `/api/v1/brands` — all public.
 - **Errors**: non-2xx → `success: false` envelope with
-  `error.code/message/details` (details carries per-field validation
-  messages for 400s).
+  `error.code/message/details` (per-field validation messages on 400s).
 - Local development note: `localhost:3000 → localhost:3001` is same-site, so
   the default `SameSite=Lax` cookie works with `credentials: 'include'`.
-  A cross-site production deployment needs `REFRESH_COOKIE_SAMESITE=none`
-  **and** `REFRESH_COOKIE_SECURE=true` (HTTPS).
-
-## Security Baseline
-
-- helmet security headers on every response
-- CORS restricted to `CORS_ORIGINS` with credentials (no wildcards)
-- request body size limit via `BODY_LIMIT`
-- global rate limiting (`THROTTLE_LIMIT`/`THROTTLE_WINDOW_MS`) plus stricter
-  auth-route limits; health check exempt for monitors
-- secrets never logged (query strings, database URLs redacted)
-- fail-fast environment validation with credential-free error messages
+  Cross-site production needs `REFRESH_COOKIE_SAMESITE=none` **and**
+  `REFRESH_COOKIE_SECURE=true` (HTTPS).
 
 ## Known Local Notes
 

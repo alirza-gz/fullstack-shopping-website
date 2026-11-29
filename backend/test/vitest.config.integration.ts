@@ -10,6 +10,8 @@ export default defineConfig({
     environment: 'node',
     include: ['test/*.e2e-integration-spec.ts'],
     testTimeout: 30000,
+    // Spec files share the isolated test database — run them sequentially.
+    fileParallelism: false,
     globalSetup: ['./test/global-setup.ts'],
     env: {
       NODE_ENV: 'test',

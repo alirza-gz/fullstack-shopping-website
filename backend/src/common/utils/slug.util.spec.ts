@@ -25,7 +25,9 @@ describe('generateUniqueSlug', () => {
 
   it('appends incrementing suffixes on collisions', async () => {
     const taken = new Set(['thing', 'thing-2', 'thing-3']);
-    const slug = await generateUniqueSlug('Thing', (candidate) => Promise.resolve(taken.has(candidate)));
+    const slug = await generateUniqueSlug('Thing', (candidate) =>
+      Promise.resolve(taken.has(candidate)),
+    );
     expect(slug).toBe('thing-4');
   });
 

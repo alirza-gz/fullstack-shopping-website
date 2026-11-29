@@ -46,6 +46,8 @@ backend/
 │   │   └── utils/             # Secret redaction, slug generation, money (Decimal) helpers
 │   ├── auth/                  # register / login / refresh (rotation) / logout / me + guards + strategy
 │   ├── users/                 # Profile + ADMIN user management
+│   ├── cart/                  # Shopping cart (per-user, merge logic, availability + totals)
+│   ├── wishlist/              # Saved products + move-to-cart transaction
 │   ├── categories/            # ADMIN CRUD + circular-hierarchy protection + public tree
 │   ├── brands/                # ADMIN CRUD + public endpoints
 │   ├── products/              # ADMIN products/variants/options/attributes/images + public catalog
@@ -144,18 +146,21 @@ npm run test:e2e                # e2e tests with a mocked PrismaService (no DB)
 npm run test:e2e:integration    # full-stack e2e against the ISOLATED shopping_db_test
 ```
 
-- **Unit tests** (101): auth, env validation, guards, catalog domain logic —
+- **Unit tests** (142): auth, env validation, guards, catalog domain logic —
   slug generation/collisions, money parsing & price ordering, category tree,
   circular-hierarchy rejection, deletion guards, product creation/default
   variant/SKU generation, publish requirements, inventory adjustments
-  (negative-stock rules), pagination metadata, secret redaction.
+  (negative-stock rules), cart availability evaluation, cart merging/pricing,
+  wishlist idempotency and move-to-cart rollback, pagination metadata,
+  secret redaction.
 - **Mocked e2e** (3): health endpoint, error envelope — no database needed.
-- **Integration e2e** (40): the full auth checklist (17) plus the catalog
-  checklist (23) — categories, nesting, circular rejection, brands, simple and
-  multi-variant products, SKU uniqueness, price validation, images + primary
-  consistency, attributes, publish workflow, draft/archived invisibility,
-  listing pagination/filters, detail by slug, RBAC blocks, stock adjustments,
-  audit movements and transactional rollback. Runs against the isolated
+- **Integration e2e** (67): the auth checklist (17), the cart & wishlist
+  checklist (32 — lazy creation, merging, stock/backorder rules, price-change
+  detection, unavailable-line handling, IDOR blocks, concurrency, move-to-cart
+  with rollback) and the catalog checklist (23) — categories, nesting,
+  circular rejection, brands, variants, SKU uniqueness, price validation,
+  images/attributes/options, publish workflow, invisibility rules, filters,
+  stock adjustments and audit movements. Runs against the isolated
   `shopping_db_test` (created + migrated + seeded by `globalSetup`); spec files
   run sequentially and cleanup never touches the development database.
 
@@ -206,6 +211,50 @@ INITIAL_ADMIN_LAST_NAME=Admin
 
 npm run db:seed    # idempotent; re-running never resets the password
 ```
+
+## Shopping Cart & Wishlist
+
+### Models
+
+- **Cart** — one per user (`userId` unique), created lazily on first access;
+  cleared carts remain usable.
+- **CartItem** — one line per variant (`(cartId, variantId)` unique); repeat
+  adds merge with an atomic quantity increment. `unitPriceAtAdded` is an
+  informational snapshot — the CURRENT variant price is always authoritative.
+  Variant rows referenced by cart lines cannot be silently deleted.
+- **Wishlist** — one per user, lazy, referencing PRODUCTS (no variant needed).
+- **WishlistItem** — unique `(wishlistId, productId)`; rows survive product
+  archival and report availability per response.
+
+### Endpoints (all authenticated — owner derived from the JWT only)
+
+| Endpoint | Description |
+| --- | --- |
+| `GET /api/v1/cart` | Cart with items, current prices, `priceChanged` flags, availability status and summary (subtotal counts AVAILABLE lines only; unavailable lines are flagged, never silently removed) |
+| `POST /api/v1/cart/items` | Add variant — validates product/variant availability + stock rules; merges duplicates into one line |
+| `PATCH /api/v1/cart/items/:itemId` | Update quantity (stock-validated; other users' items → 404) |
+| `DELETE /api/v1/cart/items/:itemId` | Remove one line |
+| `DELETE /api/v1/cart` | Clear the cart (the cart itself survives) |
+| `GET /api/v1/wishlist` | Paginated saved products with current min price + availability |
+| `POST /api/v1/wishlist/items` | Idempotent save (duplicates return the existing entry) |
+| `DELETE /api/v1/wishlist/items/:itemId` | Remove one entry (ownership-enforced) |
+| `DELETE /api/v1/wishlist` | Clear the wishlist |
+| `POST /api/v1/wishlist/items/:itemId/move-to-cart` | Add the chosen variant to the cart and remove the wishlist entry in ONE transaction — failures preserve the wishlist item |
+
+### Availability & pricing rules
+
+- A line is `AVAILABLE` only when the product is ACTIVE, catalog-visible
+  (active brand + ≥1 active category), the variant is active and inventory
+  rules allow purchase (`trackInventory=false` never blocks; tracked stock
+  must cover the request unless `allowBackorder`).
+- `availabilityStatus`: `AVAILABLE`, `PRODUCT_UNAVAILABLE`,
+  `VARIANT_UNAVAILABLE`, `OUT_OF_STOCK`. Unavailable lines stay visible, are
+  excluded from the summary subtotal and can never be purchased.
+- `priceChanged = currentUnitPrice ≠ priceAtAdded` — totals always use
+  current prices via Prisma `Decimal` (exact, no floats).
+- Domain error codes: `CART_ITEM_NOT_FOUND`, `WISHLIST_ITEM_NOT_FOUND`,
+  `PRODUCT_NOT_AVAILABLE`, `VARIANT_NOT_AVAILABLE`, `INSUFFICIENT_STOCK`,
+  `PRODUCT_NOT_FOUND`, `VARIANT_NOT_FOUND` (plus standard status codes).
 
 ## Product Catalog Architecture
 

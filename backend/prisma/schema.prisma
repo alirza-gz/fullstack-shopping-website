@@ -31,6 +31,8 @@ model User {
 
   roles    UserRole[]
   sessions AuthSession[]
+  cart     Cart?
+  wishlist Wishlist?
 
   @@index([status])
 }
@@ -153,12 +155,13 @@ model Product {
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
 
-  brand      Brand?             @relation("BrandProducts", fields: [brandId], references: [id], onDelete: Restrict)
-  categories ProductCategory[]
-  variants   ProductVariant[]
-  images     ProductImage[]
-  attributes ProductAttribute[]
-  options    ProductOption[]
+  brand         Brand?             @relation("BrandProducts", fields: [brandId], references: [id], onDelete: Restrict)
+  categories    ProductCategory[]
+  variants      ProductVariant[]
+  images        ProductImage[]
+  attributes    ProductAttribute[]
+  options       ProductOption[]
+  wishlistItems WishlistItem[]
 
   @@index([status])
   @@index([brandId])
@@ -198,6 +201,7 @@ model ProductVariant {
   optionValues VariantOptionValue[]
   images       ProductImage[]
   movements    InventoryMovement[]
+  cartItems    CartItem[]
 
   @@index([productId])
   @@index([isActive, isDefault])
@@ -290,4 +294,65 @@ model InventoryMovement {
   variant ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
 
   @@index([variantId, createdAt])
+}
+
+// ── Shopping cart & wishlist (Phase 4) ───────────────────────────────────────
+
+/// One persistent cart per user, created lazily on first access.
+/// userId is unique — concurrent requests cannot create duplicates.
+model Cart {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @unique @db.Uuid
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user  User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items CartItem[]
+}
+
+/// A cart line for one product variant. (cartId, variantId) is unique, so a
+/// variant appears at most once per cart — repeat adds increment quantity.
+/// unitPriceAtAdded is an informational snapshot only; the current variant
+/// price is always authoritative for totals and future checkout.
+model CartItem {
+  id               String         @id @default(uuid()) @db.Uuid
+  cartId           String         @db.Uuid
+  variantId        String         @db.Uuid
+  quantity         Int
+  unitPriceAtAdded Decimal        @db.Decimal(12, 2)
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  cart    Cart           @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  variant ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+
+  @@unique([cartId, variantId])
+  @@index([cartId])
+}
+
+/// One persistent wishlist per user, created lazily on first access.
+model Wishlist {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @unique @db.Uuid
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user  User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items WishlistItem[]
+}
+
+/// Wishlist lines reference PRODUCTS (not variants) so users can save an
+/// item without choosing size/color. (wishlistId, productId) is unique.
+/// Rows survive product archival — availability is reported in responses.
+model WishlistItem {
+  id         String   @id @default(uuid()) @db.Uuid
+  wishlistId String   @db.Uuid
+  productId  String   @db.Uuid
+  createdAt  DateTime @default(now())
+
+  wishlist Wishlist @relation(fields: [wishlistId], references: [id], onDelete: Cascade)
+  product  Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@unique([wishlistId, productId])
+  @@index([wishlistId])
 }

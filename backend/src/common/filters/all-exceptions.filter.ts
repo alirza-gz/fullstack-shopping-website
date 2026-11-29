@@ -20,6 +20,8 @@ interface MappedException {
 interface ThrownResponse {
   readonly message?: unknown;
   readonly details?: unknown;
+  /** Optional domain-specific error code overriding the status-based one. */
+  readonly code?: unknown;
 }
 
 /** Stable error codes per HTTP status for the standard error envelope. */
@@ -192,7 +194,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
       typeof thrown === 'object' && thrown.details !== undefined ? thrown.details : undefined;
 
     const isRateLimited = status === Number(HttpStatus.TOO_MANY_REQUESTS);
-    const code = isRateLimited ? 'RATE_LIMITED' : codeForStatus(status);
+    // Domain code from the exception body wins; otherwise derive from status.
+    const domainCode =
+      typeof thrown === 'object' && typeof thrown.code === 'string' ? thrown.code : undefined;
+    const code = isRateLimited ? 'RATE_LIMITED' : (domainCode ?? codeForStatus(status));
 
     return {
       status,

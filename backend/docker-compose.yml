@@ -1,0 +1,55 @@
+# Local development environment for the shopping-website backend.
+#
+# Usage:
+#   docker compose up -d          # start PostgreSQL (the app runs on the host)
+#   docker compose --profile app up -d   # additionally run the API in a container
+#
+# Variable values are read from backend/.env (see .env.example).
+
+name: shopping-website-backend
+
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: shopping-website-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-shopping}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-shopping_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-shopping_db}
+    ports:
+      - '${POSTGRES_PORT:-5432}:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER:-shopping} -d $${POSTGRES_DB:-shopping_db}']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # Optional: run the NestJS API itself inside Docker.
+  # Requires a database URL pointing at the `db` service (set automatically).
+  app:
+    profiles: ['app']
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: shopping-website-api
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      DATABASE_URL: postgresql://${POSTGRES_USER:-shopping}:${POSTGRES_PASSWORD:-shopping_dev_password}@db:5432/${POSTGRES_DB:-shopping_db}?schema=public
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      LOG_LEVEL: ${LOG_LEVEL:-log}
+      LOG_FORMAT: json
+      SWAGGER_ENABLED: ${SWAGGER_ENABLED:-true}
+    ports:
+      - '${BACKEND_PORT:-3001}:3001'
+
+volumes:
+  pgdata:

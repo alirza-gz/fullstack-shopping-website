@@ -1,0 +1,14 @@
+// Prisma schema — Phase 1 (backend foundation).
+// Intentionally minimal: no business entities yet. Models for products,
+// categories, carts, orders, users, etc. will be added incrementally in
+// subsequent phases together with their migrations.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}

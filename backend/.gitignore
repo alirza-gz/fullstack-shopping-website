@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+
+# Environment files (real secrets are never committed)
+.env
+.env.*
+!.env.example
+
+# TypeScript incremental build info
+*.tsbuildinfo
+
+# Generated Prisma client (regenerated via `npm run prisma:generate`)
+src/generated/

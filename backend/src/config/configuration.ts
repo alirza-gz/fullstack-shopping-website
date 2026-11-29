@@ -1,5 +1,5 @@
 import { registerAs } from '@nestjs/config';
-import { LogFormat, NodeEnv, type LogLevel } from './env.validation.js';
+import { CookieSameSite, LogFormat, NodeEnv, type LogLevel } from './env.validation.js';
 
 export const APP_NAME = 'Shopping Website API';
 
@@ -32,6 +32,33 @@ export interface AppConfig {
     readonly limit: number;
   };
   readonly databaseUrl: string;
+  readonly jwt: {
+    readonly secret: string;
+    readonly accessExpiresIn: string;
+  };
+  readonly refresh: {
+    readonly ttlDays: number;
+    readonly cookie: {
+      readonly name: string;
+      readonly sameSite: CookieSameSite;
+      readonly secure: boolean;
+      readonly domain?: string;
+      readonly path: string;
+    };
+  };
+  readonly authThrottle: {
+    readonly windowMs: number;
+    readonly loginLimit: number;
+    readonly registerLimit: number;
+    readonly refreshLimit: number;
+  };
+  /** Present only when INITIAL_ADMIN_* variables are fully configured. */
+  readonly initialAdmin: {
+    readonly email: string;
+    readonly password: string;
+    readonly firstName: string;
+    readonly lastName: string;
+  } | null;
 }
 
 function resolveLogLevel(nodeEnv: NodeEnv, raw: string | undefined): LogLevel {
@@ -71,5 +98,40 @@ export const configuration = registerAs(APP_CONFIG_NAMESPACE, (): AppConfig => {
     },
     // Required by validation — safe to assert here.
     databaseUrl: process.env.DATABASE_URL as string,
+    jwt: {
+      // Required by validation — safe to assert here.
+      secret: process.env.JWT_SECRET as string,
+      accessExpiresIn: process.env.JWT_ACCESS_EXPIRES_IN ?? '15m',
+    },
+    refresh: {
+      ttlDays: Number(process.env.REFRESH_TOKEN_TTL_DAYS ?? 30),
+      cookie: {
+        name: process.env.REFRESH_COOKIE_NAME ?? 'refresh_token',
+        sameSite:
+          (process.env.REFRESH_COOKIE_SAMESITE as CookieSameSite | undefined) ?? CookieSameSite.Lax,
+        // Secure by default in production; explicit override via env.
+        secure:
+          process.env.REFRESH_COOKIE_SECURE !== undefined
+            ? process.env.REFRESH_COOKIE_SECURE === 'true'
+            : nodeEnv === NodeEnv.Production,
+        domain: process.env.REFRESH_COOKIE_DOMAIN || undefined,
+        path: process.env.REFRESH_COOKIE_PATH ?? '/api/v1/auth',
+      },
+    },
+    authThrottle: {
+      windowMs: Number(process.env.AUTH_THROTTLE_WINDOW_MS ?? 60000),
+      loginLimit: Number(process.env.AUTH_THROTTLE_LOGIN_LIMIT ?? 5),
+      registerLimit: Number(process.env.AUTH_THROTTLE_REGISTER_LIMIT ?? 3),
+      refreshLimit: Number(process.env.AUTH_THROTTLE_REFRESH_LIMIT ?? 30),
+    },
+    initialAdmin:
+      process.env.INITIAL_ADMIN_EMAIL && process.env.INITIAL_ADMIN_PASSWORD
+        ? {
+            email: process.env.INITIAL_ADMIN_EMAIL.toLowerCase(),
+            password: process.env.INITIAL_ADMIN_PASSWORD,
+            firstName: process.env.INITIAL_ADMIN_FIRST_NAME ?? 'Admin',
+            lastName: process.env.INITIAL_ADMIN_LAST_NAME ?? 'User',
+          }
+        : null,
   };
 });

@@ -1,11 +1,15 @@
 import { Module, ValidationPipe } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { AuthModule } from './auth/auth.module.js';
+import { JwtAuthGuard } from './auth/guards/jwt-auth.guard.js';
+import { RolesGuard } from './auth/guards/roles.guard.js';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter.js';
 import { TransformInterceptor } from './common/interceptors/transform.interceptor.js';
 import { AppConfigModule, AppConfigService } from './config/index.js';
 import { HealthModule } from './health/health.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
+import { UsersModule } from './users/users.module.js';
 
 @Module({
   imports: [
@@ -23,13 +27,20 @@ import { PrismaModule } from './prisma/prisma.module.js';
     }),
     PrismaModule,
     HealthModule,
+    AuthModule,
+    UsersModule,
   ],
   providers: [
     // Global request validation: rejects unknown properties and transforms
     // payloads into DTO instances.
     { provide: APP_PIPE, useValue: createValidationPipe() },
-    // Global rate limiting (skippable per endpoint via @SkipThrottle).
+    // Global rate limiting (skippable per endpoint via @SkipThrottle and
+    // tightened per route via @Throttle on auth endpoints).
     { provide: APP_GUARD, useClass: ThrottlerGuard },
+    // Global JWT authentication — @Public() routes are skipped.
+    { provide: APP_GUARD, useClass: JwtAuthGuard },
+    // Global role-based authorization — @Roles(...) routes are restricted.
+    { provide: APP_GUARD, useClass: RolesGuard },
     // Wraps successful responses into the standard envelope.
     { provide: APP_INTERCEPTOR, useClass: TransformInterceptor },
     // Converts every thrown error into the standard error envelope.

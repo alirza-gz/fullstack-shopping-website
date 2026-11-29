@@ -1,7 +1,7 @@
-// Prisma schema — Phase 1 (backend foundation).
-// Intentionally minimal: no business entities yet. Models for products,
-// categories, carts, orders, users, etc. will be added incrementally in
-// subsequent phases together with their migrations.
+// Prisma schema — Phase 2: authentication & user management models.
+// Phase 1 intentionally shipped with zero models; this migration adds the
+// auth foundation (User, Role, UserRole, AuthSession). Business entities
+// (products, orders, ...) are added incrementally in later phases.
 
 generator client {
   provider     = "prisma-client"
@@ -11,4 +11,73 @@ generator client {
 
 datasource db {
   provider = "postgresql"
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+model User {
+  id           String     @id @default(uuid()) @db.Uuid
+  email        String     @unique
+  passwordHash String
+  firstName    String
+  lastName     String
+  phone        String?    @unique
+  status       UserStatus @default(ACTIVE)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  roles    UserRole[]
+  sessions AuthSession[]
+
+  @@index([status])
+}
+
+model Role {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique
+  name        String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  users UserRole[]
+}
+
+/// Explicit many-to-many between users and roles.
+/// A user can hold multiple roles; roles are assigned/removed via UserRole.
+model UserRole {
+  userId     String   @db.Uuid
+  roleId     String   @db.Uuid
+  assignedAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+  @@index([roleId])
+}
+
+/// Persistent authentication session (one per issued refresh token).
+/// Only the SHA-256 hash of the refresh token is stored — never the token
+/// itself. Rotation replaces the hash, which invalidates the previous token.
+model AuthSession {
+  id               String    @id @default(uuid()) @db.Uuid
+  userId           String    @db.Uuid
+  refreshTokenHash String    @unique
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  lastUsedAt       DateTime?
+  userAgent        String?
+  ipAddress        String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([userId, revokedAt, expiresAt])
+  @@index([expiresAt])
 }

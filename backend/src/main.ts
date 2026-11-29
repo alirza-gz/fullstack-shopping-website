@@ -1,3 +1,7 @@
+// Preload .env before any module evaluates — auth route decorators read
+// throttle configuration from environment variables at import time.
+import 'dotenv/config';
+import cookieParser from 'cookie-parser';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import helmet from 'helmet';
@@ -26,6 +30,7 @@ async function bootstrap(): Promise<void> {
 
   // ── Security baseline ─────────────────────────────────────────────────
   app.use(helmet());
+  app.use(cookieParser());
   app.enableCors({
     origin: config.corsOrigins.length > 0 ? config.corsOrigins : false,
     credentials: true,

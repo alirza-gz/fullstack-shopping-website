@@ -13,6 +13,7 @@ export default defineConfig({
       PORT: '3019',
       DATABASE_URL:
         'postgresql://shopping:shopping_dev_password@localhost:5432/shopping_db?schema=public',
+      JWT_SECRET: 'e2e-test-secret-that-is-long-enough-1234567890',
       CORS_ORIGINS: 'http://localhost:3000',
       LOG_LEVEL: 'error',
       LOG_FORMAT: 'json',
@@ -20,6 +21,9 @@ export default defineConfig({
       BODY_LIMIT: '100kb',
       THROTTLE_LIMIT: '1000',
       THROTTLE_WINDOW_MS: '60000',
+      AUTH_THROTTLE_LOGIN_LIMIT: '1000',
+      AUTH_THROTTLE_REGISTER_LIMIT: '1000',
+      AUTH_THROTTLE_REFRESH_LIMIT: '1000',
     },
   },
 });

@@ -7,4 +7,11 @@ export {
   configuration,
   type AppConfig,
 } from './configuration.js';
-export { LogFormat, NodeEnv, LOG_LEVELS, validateEnv, type LogLevel } from './env.validation.js';
+export {
+  CookieSameSite,
+  LogFormat,
+  NodeEnv,
+  LOG_LEVELS,
+  validateEnv,
+  type LogLevel,
+} from './env.validation.js';

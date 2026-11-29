@@ -1,6 +1,7 @@
 import { Transform } from 'class-transformer';
 import {
   IsBoolean,
+  IsEmail,
   IsEnum,
   IsIn,
   IsInt,
@@ -10,6 +11,7 @@ import {
   IsString,
   Matches,
   Min,
+  MinLength,
   validateSync,
   type ValidationError,
 } from 'class-validator';
@@ -26,6 +28,13 @@ export enum NodeEnv {
 export enum LogFormat {
   Json = 'json',
   Pretty = 'pretty',
+}
+
+/** SameSite policy of the refresh-token cookie. */
+export enum CookieSameSite {
+  Strict = 'strict',
+  Lax = 'lax',
+  None = 'none',
 }
 
 /** Available log levels, ordered from most to least severe. */
@@ -117,6 +126,92 @@ export class EnvironmentVariables {
   @IsInt({ message: 'THROTTLE_WINDOW_MS must be an integer' })
   @Min(1, { message: 'THROTTLE_WINDOW_MS must be at least 1' })
   THROTTLE_WINDOW_MS?: number;
+
+  // ── Authentication (Phase 2) ─────────────────────────────────────────
+
+  @IsString({ message: 'JWT_SECRET must be a string' })
+  @IsNotEmpty({ message: 'JWT_SECRET is required' })
+  @MinLength(32, { message: 'JWT_SECRET must be at least 32 characters long' })
+  JWT_SECRET!: string;
+
+  @IsOptional()
+  @Matches(/^\d+\s*(ms|s|m|h|d)$/, {
+    message: 'JWT_ACCESS_EXPIRES_IN must be a duration string, e.g. "15m", "1h", "2d"',
+  })
+  JWT_ACCESS_EXPIRES_IN?: string;
+
+  @IsOptional()
+  @toInt
+  @IsInt({ message: 'REFRESH_TOKEN_TTL_DAYS must be an integer' })
+  @Min(1, { message: 'REFRESH_TOKEN_TTL_DAYS must be at least 1' })
+  REFRESH_TOKEN_TTL_DAYS?: number;
+
+  @IsOptional()
+  @IsString({ message: 'REFRESH_COOKIE_NAME must be a string' })
+  @IsNotEmpty({ message: 'REFRESH_COOKIE_NAME must not be empty when provided' })
+  REFRESH_COOKIE_NAME?: string;
+
+  @IsOptional()
+  @IsIn([CookieSameSite.Strict, CookieSameSite.Lax, CookieSameSite.None], {
+    message: `REFRESH_COOKIE_SAMESITE must be one of: ${Object.values(CookieSameSite).join(', ')}`,
+  })
+  REFRESH_COOKIE_SAMESITE?: string;
+
+  @IsOptional()
+  @toBoolean
+  @IsBoolean({ message: 'REFRESH_COOKIE_SECURE must be a boolean ("true" or "false")' })
+  REFRESH_COOKIE_SECURE?: boolean;
+
+  @IsOptional()
+  @IsString({ message: 'REFRESH_COOKIE_DOMAIN must be a string' })
+  REFRESH_COOKIE_DOMAIN?: string;
+
+  @IsOptional()
+  @IsString({ message: 'REFRESH_COOKIE_PATH must be a string' })
+  @IsNotEmpty({ message: 'REFRESH_COOKIE_PATH must not be empty when provided' })
+  REFRESH_COOKIE_PATH?: string;
+
+  @IsOptional()
+  @toInt
+  @IsInt({ message: 'AUTH_THROTTLE_WINDOW_MS must be an integer' })
+  @Min(1, { message: 'AUTH_THROTTLE_WINDOW_MS must be at least 1' })
+  AUTH_THROTTLE_WINDOW_MS?: number;
+
+  @IsOptional()
+  @toInt
+  @IsInt({ message: 'AUTH_THROTTLE_LOGIN_LIMIT must be an integer' })
+  @Min(1, { message: 'AUTH_THROTTLE_LOGIN_LIMIT must be at least 1' })
+  AUTH_THROTTLE_LOGIN_LIMIT?: number;
+
+  @IsOptional()
+  @toInt
+  @IsInt({ message: 'AUTH_THROTTLE_REGISTER_LIMIT must be an integer' })
+  @Min(1, { message: 'AUTH_THROTTLE_REGISTER_LIMIT must be at least 1' })
+  AUTH_THROTTLE_REGISTER_LIMIT?: number;
+
+  @IsOptional()
+  @toInt
+  @IsInt({ message: 'AUTH_THROTTLE_REFRESH_LIMIT must be an integer' })
+  @Min(1, { message: 'AUTH_THROTTLE_REFRESH_LIMIT must be at least 1' })
+  AUTH_THROTTLE_REFRESH_LIMIT?: number;
+
+  // Initial administrator seeding — all four are optional; when an email is
+  // provided, a matching password must be provided too (cross-checked below).
+  @IsOptional()
+  @IsEmail({}, { message: 'INITIAL_ADMIN_EMAIL must be a valid email address' })
+  INITIAL_ADMIN_EMAIL?: string;
+
+  @IsOptional()
+  @IsString({ message: 'INITIAL_ADMIN_PASSWORD must be a string' })
+  INITIAL_ADMIN_PASSWORD?: string;
+
+  @IsOptional()
+  @IsString({ message: 'INITIAL_ADMIN_FIRST_NAME must be a string' })
+  INITIAL_ADMIN_FIRST_NAME?: string;
+
+  @IsOptional()
+  @IsString({ message: 'INITIAL_ADMIN_LAST_NAME must be a string' })
+  INITIAL_ADMIN_LAST_NAME?: string;
 }
 
 function formatValidationErrors(errors: ValidationError[]): string[] {
@@ -140,6 +235,17 @@ function formatValidationErrors(errors: ValidationError[]): string[] {
 export function validateEnv(config: Record<string, unknown>): EnvironmentVariables {
   const validated = plainToInstance(EnvironmentVariables, config);
   const errors = validateSync(validated, { skipMissingProperties: false });
+
+  // Cross-field rule: seeding an initial administrator requires both an
+  // email and a password (partial configuration would create a broken admin).
+  if (validated.INITIAL_ADMIN_EMAIL && !validated.INITIAL_ADMIN_PASSWORD) {
+    errors.push({
+      property: 'INITIAL_ADMIN_PASSWORD',
+      constraints: {
+        crossField: 'INITIAL_ADMIN_PASSWORD: required when INITIAL_ADMIN_EMAIL is provided',
+      },
+    });
+  }
 
   if (errors.length > 0) {
     const details = formatValidationErrors(errors);
